@@ -1,0 +1,45 @@
+name: Fenetre Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.2'
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build windows --release --build-number ${{ github.run_number }}
+      - name: Rassembler
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory sortie | Out-Null
+          Copy-Item build/windows/x64/runner/Release sortie/fenetre -Recurse
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
+          Copy-Item "$crt\msvcp140.dll", "$crt\vcruntime140.dll", "$crt\vcruntime140_1.dll" sortie/fenetre
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile sortie/MicrosoftEdgeWebview2Setup.exe
+          $signature = Get-AuthenticodeSignature sortie/MicrosoftEdgeWebview2Setup.exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'Signature Microsoft absente' }
+          $inno = "${env:ProgramFiles(x86)}\Inno Setup 6"
+          if (-not (Test-Path $inno)) { choco install innosetup --no-progress -y }
+          Copy-Item $inno sortie/inno -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fenetre
+          path: sortie
+          retention-days: 7
