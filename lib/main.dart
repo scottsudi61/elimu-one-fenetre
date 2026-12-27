@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 import 'package:webview_win_floating/webview_win_floating.dart';
 
 const _navy = Color(0xFF002858);
@@ -11,6 +14,7 @@ const _port = 48731; // fixed: the browser storage (theme…) belongs to one add
 const _portTaken = 2; // exit code of desktop/main.py
 final _site = Uri.parse('http://127.0.0.1:$_port/');
 final _syncPage = _site.resolve('synchronisation/');
+const _mac = MethodChannel('elimu/pages'); // macos/Runner/MainFlutterWindow.swift
 
 /// target="_blank" and window.open() become a second page over the first one.
 const _newPages = '''
@@ -57,13 +61,7 @@ class _ShellState extends State<Shell> {
   Future<void> _run() async {
     int? exitCode;
     try {
-      final folder = File(Platform.resolvedExecutable).parent.path;
-      final engine = await Process.start('$folder\\moteur\\moteur.exe', [
-        '--port',
-        '$_port',
-        '--avec',
-        '$pid',
-      ]);
+      final engine = await Process.start(_enginePath, ['--port', '$_port', '--avec', '$pid']);
       unawaited(engine.stdout.drain<void>());
       unawaited(engine.stderr.drain<void>());
       unawaited(engine.exitCode.then((code) => exitCode = code));
@@ -87,9 +85,9 @@ class _ShellState extends State<Shell> {
     if (!mounted) return;
     setState(
       () => _failure = exitCode == _portTaken
-          ? 'ELIMU One est déjà ouvert sur cet ordinateur, peut-être dans une autre session Windows.'
+          ? 'ELIMU One est déjà ouvert sur cet ordinateur, peut-être dans une autre session.'
           : "Le moteur s'est arrêté. Fermez puis rouvrez l'application.\n"
-                'Le détail est dans $_dataFolder\\elimu.log',
+                'Le détail est dans $_dataFolder${Platform.pathSeparator}elimu.log',
     );
   }
 
@@ -107,7 +105,9 @@ class _ShellState extends State<Shell> {
 
   void _open(Uri address) {
     final page = WebViewController.fromPlatformCreationParams(
-      WindowsWebViewControllerCreationParams(userDataFolder: '$_dataFolder\\navigateur'),
+      Platform.isMacOS
+          ? const PlatformWebViewControllerCreationParams()
+          : WindowsWebViewControllerCreationParams(userDataFolder: '$_dataFolder\\navigateur'),
       // The only site shown is ours: camera for the QR codes and the photos.
       onPermissionRequest: (request) => request.grant(),
     );
@@ -119,11 +119,20 @@ class _ShellState extends State<Shell> {
           final target = Uri.parse(message.message);
           if (target.origin == _site.origin) setState(() => _open(target));
         },
-      )
-      ..setNavigationDelegate(
-        NavigationDelegate(onPageFinished: (_) => page.runJavaScript(_newPages)),
-      )
-      ..loadRequest(address);
+      );
+    if (page.platform case final WebKitWebViewController webKit) {
+      unawaited(
+        _mac
+            .invokeMethod<void>('adopt', {'id': webKit.webViewIdentifier, 'script': _newPages})
+            .then((_) => page.loadRequest(address)),
+      );
+    } else {
+      page
+        ..setNavigationDelegate(
+          NavigationDelegate(onPageFinished: (_) => page.runJavaScript(_newPages)),
+        )
+        ..loadRequest(address);
+    }
     _pages.add(page);
   }
 
@@ -180,7 +189,18 @@ class _ShellState extends State<Shell> {
 
 /// Same folder as data_dir() in desktop/main.py.
 final _dataFolder =
-    Platform.environment['ELIMU_DATA_DIR'] ?? '${Platform.environment['LOCALAPPDATA']}\\ELIMU One';
+    Platform.environment['ELIMU_DATA_DIR'] ??
+    (Platform.isMacOS
+        ? '${Platform.environment['HOME']}/Library/Application Support/ELIMU One'
+        : '${Platform.environment['LOCALAPPDATA']}\\ELIMU One');
+
+/// One engine on Windows, one per processor in the Mac application.
+String get _enginePath {
+  final folder = File(Platform.resolvedExecutable).parent;
+  if (!Platform.isMacOS) return '${folder.path}\\moteur\\moteur.exe';
+  final processor = Abi.current() == Abi.macosArm64 ? 'arm64' : 'x86_64';
+  return '${folder.parent.path}/Resources/moteur-$processor/moteur';
+}
 
 class _BarButton extends StatelessWidget {
   const _BarButton(this.label, this.onPressed);

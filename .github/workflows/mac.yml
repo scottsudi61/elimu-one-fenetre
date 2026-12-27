@@ -1,0 +1,25 @@
+name: Fenetre Mac
+on:
+  push:
+    branches: [mac]
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable, flutter-version: '3.50.2', cache: true}
+      - run: flutter pub get && flutter analyze && flutter build macos --release
+      - name: Essai
+        run: |
+          APP="build/macos/Build/Products/Release/ELIMU One.app"
+          for p in arm64 x86_64; do mkdir -p "$APP/Contents/Resources/moteur-$p"; cp essai/moteur "$APP/Contents/Resources/moteur-$p/"; chmod +x "$APP/Contents/Resources/moteur-$p/moteur"; done
+          codesign --force --sign - --entitlements macos/Runner/Release.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP/Contents/MacOS/ELIMU One"; sw_vers
+          brew install -q cliclick; cp macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_64.png /tmp/photo.png
+          bash essai/essai.sh "$APP"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: images, path: images}
